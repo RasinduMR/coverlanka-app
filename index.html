@@ -2245,32 +2245,59 @@ async function invoiceCanvas(o){
   ox.fillStyle="#fff"; ox.fillRect(0,0,W,y); ox.drawImage(cv,0,0);
   return out;
 }
+/* one-page PDF holding the invoice picture (no extra library needed) */
+function canvasToPdf(cv){
+  const jpg=cv.toDataURL("image/jpeg",0.92), bin=atob(jpg.split(",")[1]);
+  const img=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) img[i]=bin.charCodeAt(i);
+  const pw=595.28, ph=+(pw*cv.height/cv.width).toFixed(2), enc=new TextEncoder();
+  const parts=[], offs=[]; let len=0;
+  const add=b=>{ if(typeof b==="string") b=enc.encode(b); parts.push(b); len+=b.length; };
+  const obj=(n,body)=>{ offs[n]=len; add(`${n} 0 obj\n${body}\nendobj\n`); };
+  add("%PDF-1.4\n%âãÏÓ\n");
+  obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  obj(3,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+  offs[4]=len; add(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${cv.width} /Height ${cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`); add(img); add("\nendstream\nendobj\n");
+  const draw=`q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`; obj(5,`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+  const xref=len; add(`xref\n0 6\n0000000000 65535 f \n`+[1,2,3,4,5].map(n=>String(offs[n]).padStart(10,"0")+" 00000 n \n").join("")+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts,{type:"application/pdf"});
+}
+function blobToBase64(b){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(String(r.result).split(",")[1]); r.onerror=rej; r.readAsDataURL(b); }); }
 async function openInvoiceShare(o, waNo){
   modalKind="invoice";
   $("#modal").innerHTML=`<h2>Invoice ${invNo(o)}</h2><div class="inv-prev"><div class="muted"><span class="spin"></span>Making the invoice…</div></div>`;
   openModalBg();
-  let blob, url;
-  try{ const cv=await invoiceCanvas(o); blob=await new Promise(r=>cv.toBlob(r,"image/png")); url=URL.createObjectURL(blob); }
+  let cv, pngUrl, pdf;
+  try{ cv=await invoiceCanvas(o); pngUrl=cv.toDataURL("image/png"); pdf=canvasToPdf(cv); }
   catch(e){ $("#modal .inv-prev").innerHTML=`<div class="trk-alert bad">Could not make the invoice (${esc(e.message)}).</div>`; return; }
-  const fname=`CoverLanka-${invNo(o)}-${orderNo(o)}.png`, file=new File([blob],fname,{type:"image/png"});
-  const canShare = !!(navigator.canShare && navigator.canShare({files:[file]}));
-  const number = waNo || waNumber(o.whatsapp||o.phone);
-  const caption = `*Invoice ${invNo(o)}*\nOrder No: *${orderNo(o)}*\n\nඔබගේ ඇණවුමේ ඉන්වොයිසිය මෙසේ එවමු.\nමුළු මුදල: *${money(orderCalc(o).total)}*${o.payment==="COD"?" (Cash on delivery)":""}${invReward()?`\n\nඊළඟ ඇණවුමේදී මෙම ඉන්වොයිසිය එවා *Rs. ${invReward()}ක වට්ටමක්* ලබාගන්න.`:""}\n\n*${invSeller().name}*`;
   if(modalKind!=="invoice") return;
+  const fname=`CoverLanka-${invNo(o)}-${orderNo(o)}.pdf`, file=new File([pdf],fname,{type:"application/pdf"});
+  const canShare=!!(navigator.canShare && navigator.canShare({files:[file]}));
+  const number=waNo || waNumber(o.whatsapp||o.phone), c=orderCalc(o);
+  const caption=link=>`*Invoice ${invNo(o)}*\nOrder No: *${orderNo(o)}*\n\nඔබගේ ඇණවුමේ ඉන්වොයිසිය${link?` (PDF):\n${link}`:" මෙසේ එවමු."}\n\nමුළු මුදල: *${money(c.total)}*${o.payment==="COD"?" (Cash on delivery)":""}${invReward()?`\n\nඊළඟ ඇණවුමේදී මෙම ඉන්වොයිසිය එවා *Rs. ${invReward()}ක වට්ටමක්* ලබාගන්න.`:""}\n\n*${invSeller().name}*`;
   $("#modal").innerHTML=`<h2>Invoice ${invNo(o)} <span class="muted" style="font-weight:500;font-size:16px">· Order ${orderNo(o)}</span></h2>
-    <div class="inv-prev"><img src="${url}" alt="Invoice ${orderNo(o)}"></div>
-    <p class="hint">${canShare?"Press <b>Send on WhatsApp</b>, choose WhatsApp, then choose "+esc(o.customer)+"’s chat.":"The invoice is saved to your computer, and "+esc(o.customer)+"’s WhatsApp chat opens — attach the saved invoice there."}</p>
-    <div class="actions"><button class="btn" id="iv_c">Close</button><button class="btn" id="iv_dl">Download</button><button class="btn wa" id="iv_go">${ICON_WA}<span class="wa-t">Send on WhatsApp</span></button></div>`;
-  const download=()=>{ const a=document.createElement("a"); a.href=url; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); };
+    <div class="inv-prev"><img src="${pngUrl}" alt="Invoice ${invNo(o)}"></div>
+    <p class="hint" id="iv_msg">${driveUrl()?'<span class="spin"></span>Getting the PDF link ready…':"The PDF is saved to this device and "+esc(o.customer)+"’s WhatsApp chat opens — attach the PDF there."}</p>
+    <div class="actions"><button class="btn" id="iv_c">Close</button><button class="btn" id="iv_dl">Download PDF</button>${canShare?'<button class="btn" id="iv_sh">Share PDF…</button>':""}<button class="btn wa" id="iv_go" ${driveUrl()?"disabled":""}>${ICON_WA}<span class="wa-t">Send on WhatsApp</span></button></div>`;
+  const download=()=>{ const u=URL.createObjectURL(pdf), a=document.createElement("a"); a.href=u; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); };
+  const sent=()=>{ (o.waLog=o.waLog||[]).push({date:today(),what:"invoice"}); o.invoiceSent=today(); saveDB(); };
   $("#iv_c").onclick=closeModal; $("#iv_dl").onclick=download;
-  $("#iv_go").onclick=async()=>{
-    if(canShare){ try{ await navigator.share({ files:[file], text:caption }); (o.waLog=o.waLog||[]).push({date:today(),what:"invoice"}); o.invoiceSent=today(); saveDB(); closeModal(); toast("Invoice shared"); }catch(e){ if(e.name!=="AbortError") alert("Could not share: "+e.message); } return; }
-    download(); o.invoiceSent=today(); saveDB();
-    if(number && number.length>=11) setTimeout(()=>openWhatsApp(o, number, caption), 400);
-    closeModal(); toast("Invoice saved — attach it in the WhatsApp chat");
+  if($("#iv_sh")) $("#iv_sh").onclick=async()=>{ try{ await navigator.share({ files:[file], text:caption("") }); sent(); closeModal(); toast("Invoice shared"); }catch(e){ if(e.name!=="AbortError") alert("Could not share: "+e.message); } };
+  // upload now, so the WhatsApp button can open the chat straight away when pressed
+  let link="";
+  if(driveUrl()){
+    try{ const r=await driveCall({ action:"invoice", name:fname, data:await blobToBase64(pdf) }); link=r.url||""; }
+    catch(e){ console.warn("Invoice upload:",e.message); }
+    if(modalKind!=="invoice") return;
+    $("#iv_msg").innerHTML = link ? `Press <b>Send on WhatsApp</b> — ${esc(o.customer)}’s chat opens with the invoice link ready. Just press send.` : `Could not save the PDF online. Use <b>Download PDF</b> and attach it in the chat.`;
+    $("#iv_go").disabled=false;
+  }
+  $("#iv_go").onclick=()=>{
+    if(!number || number.length<11){ alert("This order has no WhatsApp or phone number."); return; }
+    if(!link) download();
+    openWhatsApp(o, number, caption(link)); sent(); closeModal();
   };
 }
-
 function printLabel(id){
   const o=DB.orders.find(x=>x.id===id); const c=orderCalc(o); const S=DB.settings;
   doPrint(`<div class="label">
