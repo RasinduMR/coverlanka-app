@@ -52,6 +52,7 @@ function doPost(e) {
       return out({ ok: true, results: (req.messages || []).map(m => byId[m.id] || 400) });
     }
     if (req.action === "domex") return out(domex(req));
+    if (req.action === "invoice") return out(saveInvoice(req));
     return out({ ok: false, error: "Unknown action" });
   } catch (err) {
     return out({ ok: false, error: String(err && err.message || err) });
@@ -78,6 +79,28 @@ function getFolder() {
   const folder = found.hasNext() ? found.next() : DriveApp.createFolder(FOLDER_NAME);
   props.setProperty("folderId", folder.getId());
   return folder;
+}
+
+/* ---- invoices: a PDF the customer can open from a link in WhatsApp ---- */
+function getInvoiceFolder() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty("invoiceFolderId");
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) {} }
+  const found = DriveApp.getFoldersByName("CoverLanka Invoices");
+  const folder = found.hasNext() ? found.next() : DriveApp.createFolder("CoverLanka Invoices");
+  props.setProperty("invoiceFolderId", folder.getId());
+  return folder;
+}
+function saveInvoice(req) {
+  const name = String(req.name || "");
+  if (!/^CoverLanka-INV-\d{4,6}-CL-\d{4,6}\.pdf$/.test(name)) return { ok: false, error: "Bad file name" };
+  const bytes = Utilities.base64Decode(String(req.data || ""));
+  if (!bytes.length || bytes.length > 4 * 1024 * 1024) return { ok: false, error: "Bad invoice file" };
+  const folder = getInvoiceFolder();
+  const old = folder.getFilesByName(name); while (old.hasNext()) old.next().setTrashed(true);   // a re-sent invoice replaces the old one
+  const f = folder.createFile(Utilities.newBlob(bytes, "application/pdf", name));
+  f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  return { ok: true, url: "https://drive.google.com/file/d/" + f.getId() + "/view" };
 }
 
 function inFolder(file, folder) {
