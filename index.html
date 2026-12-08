@@ -2144,124 +2144,120 @@ function doPrint(html){
   const imgs=[...$("#printArea").querySelectorAll("img")];
   Promise.all(imgs.map(i=>i.complete?1:new Promise(r=>{i.onload=i.onerror=r;}))).then(()=>setTimeout(()=>{ if(window.desktop && window.desktop.print) window.desktop.print(); else window.print(); },60));
 }
-function printInvoice(id){
-  const o=DB.orders.find(x=>x.id===id); const p=product(o.productId); const c=orderCalc(o); const S=DB.settings;
-  doPrint(`<div class="inv">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start">
-      <div><img src="logo.png" style="height:64px"><div style="margin-top:6px">${esc(S.address)}</div><div>${esc(S.phone)}</div></div>
-      <div style="text-align:right"><div style="font-size:22px;font-weight:700;color:#fe5f03">INVOICE</div><div><b>${orderNo(o)}</b></div><div>Date: ${esc(o.date)}</div></div>
-    </div>
-    <hr style="margin:16px 0;border:none;border-top:3px solid #fe5f03">
-    <div><b>Bill to:</b> ${esc(o.customer)}<br>${esc(o.address)}${o.city?", "+esc(o.city):""}<br>${esc(o.phone)}</div>
-    <table style="margin-top:16px;width:100%;border-collapse:collapse">
-      <tr><th style="text-align:left">Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Unit price</th><th style="text-align:right">Amount</th></tr>
-      <tr><td>${esc(p?p.name:"Item")}</td><td style="text-align:right">${c.qty}</td><td style="text-align:right">${money(o.price)}</td><td style="text-align:right">${money(c.subtotal)}</td></tr>
-      ${num(o.discount)?`<tr><td colspan="3">Discount</td><td style="text-align:right">-${money(o.discount)}</td></tr>`:""}
-      <tr><td colspan="3">Delivery charge</td><td style="text-align:right">${money(o.delivery)}</td></tr>
-      <tr class="tot"><td colspan="3">TOTAL</td><td style="text-align:right">${money(c.total)}</td></tr>
-    </table>
-    <p>Payment: <b>${esc(o.payment)}</b>${o.payment==="COD"?" — please pay "+money(c.total)+" on delivery":""}</p>
-    ${o.tracking?`<p>${esc(S.courier)} tracking no: <b>${esc(o.tracking)}</b></p>`:""}
-    <p style="margin-top:30px">Thank you for shopping with ${esc(S.businessName)}!</p>
-    ${(n=>n?`<div style="margin-top:22px;border:2px dashed #d62d2d;background:#fdecec;color:#d62d2d;border-radius:10px;padding:12px 16px"><b>${esc(n.en)}</b><br><span style="font-size:13px">${esc(n.en2)}</span><div style="margin-top:6px;font-weight:600">${esc(n.si)}</div></div>`:"")(invNoteLines(o))}
-  </div>`);
+async function printInvoice(id){
+  const o=DB.orders.find(x=>x.id===id); if(!o) return;
+  const cv=await invoiceCanvas(o);
+  doPrint(`<div style="text-align:center"><img src="${cv.toDataURL("image/png")}" style="width:100%;max-width:720px"></div>`);
 }
 /* ================= INVOICE IMAGE (for WhatsApp) =================
    Drawn on a canvas so it can be shared as a picture straight into a chat. */
 function invReward(){ const v=DB.settings.invoiceReward; return v==null?150:num(v); }
 function invSeller(){ const S=DB.settings, D=domexSet();
   return { name:S.businessName||"CoverLanka", address:S.address||D.senderAddress||"", phone:S.phone||D.senderPhone||"", page:"facebook.com/CoverLankaStore" }; }
-function invNoteLines(o){ const r=invReward(); if(!r) return null;
-  return { en:`Send us this invoice with your next order and get Rs. ${r.toLocaleString("en-US")} off.`,
-           en2:`Please mention invoice no. ${orderNo(o)} when you order.`,
-           si:`ඊළඟ order එක දාද්දී මෙම invoice එක අපට එවන්න — රු. ${r.toLocaleString("en-US")}ක වට්ටමක් ඔබට හිමි වේ.` }; }
+function invNo(o){ return "INV-"+String(o.no).padStart(4,"0"); }
+function invNoteLines(o){ const r=invReward(); if(!r) return null; const R=r.toLocaleString("en-US");
+  return { head:`LOYALTY OFFER  ·  Rs. ${R} OFF YOUR NEXT ORDER`,
+           en:`When you place your next order, send us this invoice with Order No. ${orderNo(o)} and receive a discount of Rs. ${R}.`,
+           si:`ඊළඟ ඇණවුම සිදු කරන විට, ඇණවුම් අංකය ${orderNo(o)} සහිත මෙම ඉන්වොයිසිය අප වෙත එවා රු. ${R}ක වට්ටමක් ලබාගන්න.` }; }
 let _logoImg=null;
 function loadLogo(){ if(_logoImg) return Promise.resolve(_logoImg);
   return new Promise(res=>{ const i=new Image(); i.onload=()=>{ _logoImg=i; res(i); }; i.onerror=()=>res(null); i.src="logo.png"; }); }
 async function invoiceCanvas(o){
-  await Promise.all(['500 30px Manrope','600 30px Manrope','700 30px Manrope','700 40px Outfit','400 30px Sinhala','600 30px Sinhala'].map(f=>document.fonts.load(f,"අආ Aa").catch(()=>{})));
+  await Promise.all(['500 30px Manrope','600 30px Manrope','700 30px Manrope','600 40px Outfit','700 40px Outfit','400 30px Sinhala','600 30px Sinhala'].map(f=>document.fonts.load(f,"අආ Aa").catch(()=>{})));
   const logo=await loadLogo();
   const p=product(o.productId), c=orderCalc(o), seller=invSeller(), note=invNoteLines(o);
-  const W=1080, P=72, ORANGE="#fe5f03", INK="#14161a", MUTED="#6b7280", LINE="#e7e9ee", RED="#d62d2d";
-  const cv=document.createElement("canvas"); cv.width=W; cv.height=2000; const x=cv.getContext("2d");
+  const W=1080, P=76, R=W-P, ORANGE="#f05a00", INK="#16181d", INK2="#3d424d", MUTED="#7a808c", LINE="#e6e8ec", SOFT="#f6f7f9", RED="#c62828";
+  const cv=document.createElement("canvas"); cv.width=W; cv.height=2400; const x=cv.getContext("2d");
   const F=(w,s,fam)=>`${w} ${s}px ${fam||"Manrope"}, Sinhala, sans-serif`;
-  const wrap=(txt,font,maxW)=>{ x.font=font; const out=[]; String(txt||"").split("\n").forEach(par=>{ let line=""; par.split(" ").forEach(wd=>{ const t=line?line+" "+wd:wd; if(x.measureText(t).width>maxW && line){ out.push(line); line=wd; } else line=t; }); out.push(line); }); return out; };
-  const text=(t,X,Y,font,color,align)=>{ x.font=font; x.fillStyle=color||INK; x.textAlign=align||"left"; x.fillText(t,X,Y); };
-  let y=P;
-  // header
-  if(logo){ const h=92, w=logo.width*h/logo.height; x.drawImage(logo,P,y-6,w,h); } else text(seller.name,P,y+60,F(700,48,"Outfit"),ORANGE);
-  text("INVOICE",W-P,y+34,F(700,46,"Outfit"),ORANGE,"right");
-  text(orderNo(o),W-P,y+78,F(700,30),INK,"right");
-  text("Date: "+new Date((o.date||today())+"T00:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"}),W-P,y+116,F(500,24),MUTED,"right");
-  y+=150; x.fillStyle=ORANGE; x.fillRect(P,y,W-2*P,6); y+=52;
-  // bill to / from
-  const colW=(W-2*P-40)/2;
-  text("BILL TO",P,y,F(700,20),MUTED); text("FROM",P+colW+40,y,F(700,20),MUTED);
-  let yl=y+40, yr=y+40;
-  wrap(o.customer,F(700,30),colW).forEach(l=>{ text(l,P,yl,F(700,30)); yl+=40; });
-  wrap([o.address,[o.city,o.district].filter((v,i,a)=>v&&a.indexOf(v)===i).join(", ")].filter(Boolean).join("\n"),F(500,25),colW).forEach(l=>{ text(l,P,yl,F(500,25),INK); yl+=36; });
-  if(o.phone){ text(normPhone(o.phone),P,yl,F(500,25),INK); yl+=36; }
-  wrap(seller.name,F(700,30),colW).forEach(l=>{ text(l,P+colW+40,yr,F(700,30)); yr+=40; });
-  wrap(seller.address,F(500,25),colW).forEach(l=>{ text(l,P+colW+40,yr,F(500,25),INK); yr+=36; });
-  if(seller.phone){ text(normPhone(seller.phone),P+colW+40,yr,F(500,25),INK); yr+=36; }
-  y=Math.max(yl,yr)+30;
-  // items
-  const cQty=W-P-430, cUnit=W-P-210, cAmt=W-P;
-  x.fillStyle="#f4f5f7"; x.fillRect(P,y,W-2*P,58);
-  text("ITEM",P+20,y+38,F(700,20),MUTED); text("QTY",cQty,y+38,F(700,20),MUTED,"right"); text("UNIT PRICE",cUnit,y+38,F(700,20),MUTED,"right"); text("AMOUNT",cAmt-20,y+38,F(700,20),MUTED,"right");
-  y+=58;
-  const row=(label,qty,unit,amt,opt={})=>{ const lines=wrap(label,F(opt.bold?700:500,27),cQty-P-140); const h=Math.max(70,lines.length*36+34);
-    lines.forEach((l,i)=>text(l,P+20,y+46+i*36,F(opt.bold?700:500,27),opt.color||INK));
-    if(qty!=="") text(String(qty),cQty,y+46,F(500,27),INK,"right"); if(unit!=="") text(unit,cUnit,y+46,F(500,27),INK,"right");
-    text(amt,cAmt-20,y+46,F(opt.bold?700:600,27),opt.color||INK,"right");
-    y+=h; x.fillStyle=LINE; x.fillRect(P,y-1,W-2*P,2); };
-  row(p?p.name:"Raincoat", c.qty, money(o.price), money(c.subtotal));
-  if(num(o.discount)) row("Discount","","","-"+money(o.discount),{color:"#1a7f4b"});
-  row("Delivery charge","","",money(o.delivery));
-  // total band
-  y+=18; x.fillStyle=ORANGE; x.beginPath(); x.roundRect(P,y,W-2*P,88,16); x.fill();
-  text("TOTAL",P+28,y+57,F(700,30,"Outfit"),"#fff"); text(money(c.total),W-P-28,y+60,F(700,42,"Outfit"),"#fff","right");
-  y+=128;
-  // payment + tracking
-  const payTxt = o.payment==="COD" ? `Payment: Cash on delivery — please pay ${money(c.total)} to the courier.` : "Payment: Paid — thank you!";
-  wrap(payTxt,F(600,26),W-2*P).forEach(l=>{ text(l,P,y,F(600,26)); y+=38; });
-  if(o.tracking){ text(`${DB.settings.courier||"Domex"} tracking no: ${o.tracking}`,P,y,F(500,25),MUTED); y+=36; }
-  y+=24;
-  text(`Thank you for shopping with ${seller.name}!`,P,y,F(700,30,"Outfit"),INK); y+=50;
-  // next-order reward (red)
+  const wrap=(txt,font,maxW)=>{ x.font=font; const out=[]; String(txt||"").split("\n").forEach(par=>{ let line=""; par.split(" ").forEach(wd=>{ const t=line?line+" "+wd:wd; if(x.measureText(t).width>maxW && line){ out.push(line); line=wd; } else line=t; }); if(line) out.push(line); }); return out; };
+  const T=(t,X,Y,font,color,align)=>{ x.font=font; x.fillStyle=color||INK; x.textAlign=align||"left"; x.fillText(t,X,Y); };
+  const rule=(Y,col,h)=>{ x.fillStyle=col||LINE; x.fillRect(P,Y,W-2*P,h||2); };
+  const dt=d=>new Date((d||today())+"T00:00:00").toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric"});
+  let y=0;
+  x.fillStyle=ORANGE; x.fillRect(0,0,W,10);                              // brand strip
+  y=P+6;
+  // ---- header: logo | seller details
+  if(logo){ const h=80, w=logo.width*h/logo.height; x.drawImage(logo,P-4,y-4,w,h); } else T(seller.name,P,y+56,F(700,44,"Outfit"),ORANGE);
+  let ry=y+18; T(seller.name,R,ry,F(700,24),INK,"right"); ry+=32;
+  wrap(seller.address,F(500,19),460).forEach(l=>{ T(l,R,ry,F(500,19),MUTED,"right"); ry+=27; });
+  if(seller.phone){ T("Tel: "+normPhone(seller.phone),R,ry,F(500,19),MUTED,"right"); ry+=27; }
+  T(seller.page,R,ry,F(500,19),MUTED,"right"); ry+=27;
+  y=Math.max(y+100,ry)+28; rule(y); y+=70;
+  // ---- title + amount due
+  T("INVOICE",P,y,F(700,58,"Outfit"),INK);
+  T("AMOUNT DUE",R,y-34,F(700,17),MUTED,"right");
+  T(money(c.total),R,y+4,F(700,40,"Outfit"),ORANGE,"right");
+  y+=52;
+  // ---- billed to | invoice details
+  const top=y; let ly=top+8;
+  T("BILLED TO",P,ly,F(700,17),MUTED); ly+=40;
+  wrap(o.customer,F(700,27),430).forEach(l=>{ T(l,P,ly,F(700,27)); ly+=36; });
+  wrap([o.address,[o.city,o.district].filter((v,i,a)=>v&&a.indexOf(v)===i).join(", ")].filter(Boolean).join("\n"),F(500,21),430).forEach(l=>{ T(l,P,ly,F(500,21),INK2); ly+=31; });
+  if(o.phone){ T("Tel: "+normPhone(o.phone),P,ly,F(500,21),INK2); ly+=31; }
+  const meta=[["Invoice No.",invNo(o)],["Order No.",orderNo(o)],["Invoice Date",dt(o.date)],["Payment",o.payment==="COD"?"Cash on delivery":"Paid (bank transfer)"]];
+  if(o.tracking) meta.push([(DB.settings.courier||"Domex")+" Tracking",o.tracking]);
+  const bx=W/2+40, bw=R-bx; let my=top-14;
+  x.fillStyle=SOFT; x.beginPath(); x.roundRect(bx-24,my,bw+24,meta.length*44+34,14); x.fill();
+  my+=46; meta.forEach(([k,v],i)=>{ T(k,bx,my,F(500,20),MUTED); T(v,R-20,my,F(k==="Order No."?700:600,20),k==="Order No."?ORANGE:INK,"right"); my+=44; });
+  y=Math.max(ly,my)+40;
+  // ---- items
+  const cNo=P+20, cDesc=P+70, cQty=R-390, cRate=R-200, cAmt=R-20;
+  x.fillStyle=INK; x.beginPath(); x.roundRect(P,y,W-2*P,56,10); x.fill();
+  T("#",cNo,y+36,F(700,17),"#fff"); T("DESCRIPTION",cDesc,y+36,F(700,17),"#fff"); T("QTY",cQty,y+36,F(700,17),"#fff","right"); T("RATE",cRate,y+36,F(700,17),"#fff","right"); T("AMOUNT",cAmt,y+36,F(700,17),"#fff","right");
+  y+=56;
+  const lines=wrap(p?p.name:"Raincoat",F(600,23),cQty-cDesc-90), rh=Math.max(78,lines.length*32+46);
+  T("1",cNo,y+48,F(600,22),INK2);
+  lines.forEach((l,i)=>T(l,cDesc,y+48+i*32,F(600,23),INK));
+  T(String(c.qty),cQty,y+48,F(500,22),INK2,"right"); T(money(o.price),cRate,y+48,F(500,22),INK2,"right"); T(money(c.subtotal),cAmt,y+48,F(700,22),INK,"right");
+  y+=rh; rule(y); y+=34;
+  // ---- totals (right) and payment note (left)
+  const tx=W/2+40; let ty=y;
+  const tl=(k,v,opt={})=>{ T(k,tx,ty,F(opt.b?700:500,opt.size||21),opt.col||INK2); T(v,cAmt,ty,F(opt.b?700:600,opt.size||21),opt.col||INK,"right"); ty+=opt.gap||40; };
+  tl("Subtotal",money(c.subtotal));
+  if(num(o.discount)) tl("Discount","- "+money(o.discount),{col:"#1a7f4b"});
+  tl("Delivery charge",money(o.delivery));
+  x.fillStyle=LINE; x.fillRect(tx,ty-18,cAmt-tx,2); ty+=22;
+  tl("TOTAL",money(c.total),{b:true,size:28,col:ORANGE,gap:44});
+  let py=y; const pw=tx-P-60;
+  T("PAYMENT",P,py,F(700,17),MUTED); py+=36;
+  wrap(o.payment==="COD"?`Cash on delivery. Please pay ${money(c.total)} to the courier when you receive the parcel.`:"Paid by bank transfer. Thank you.",F(500,20),pw).forEach(l=>{ T(l,P,py,F(500,20),INK2); py+=30; });
+  y=Math.max(ty,py)+30;
+  // ---- loyalty offer
   if(note){
-    const en=wrap(note.en,F(700,27),W-2*P-60), en2=wrap(note.en2,F(500,23),W-2*P-60), si=wrap(note.si,F(600,26,"Sinhala"),W-2*P-60);
-    const h=34+en.length*38+en2.length*32+16+si.length*42+26;
-    x.fillStyle="#fdecec"; x.beginPath(); x.roundRect(P,y,W-2*P,h,16); x.fill();
-    x.strokeStyle=RED; x.lineWidth=3; x.setLineDash([12,8]); x.beginPath(); x.roundRect(P+1.5,y+1.5,W-2*P-3,h-3,15); x.stroke(); x.setLineDash([]);
-    let ny=y+52;
-    en.forEach(l=>{ text(l,P+30,ny,F(700,27),RED); ny+=38; });
-    en2.forEach(l=>{ text(l,P+30,ny-4,F(500,23),RED); ny+=32; });
-    ny+=16; si.forEach(l=>{ text(l,P+30,ny,F(600,26,"Sinhala"),RED); ny+=42; });
-    y+=h+40;
+    const iw=W-2*P-64;
+    const en=wrap(note.en,F(600,21),iw), si=wrap(note.si,F(600,21,"Sinhala"),iw);
+    const h=40+26+18+en.length*31+14+si.length*35+12;
+    x.fillStyle="#fff3f2"; x.beginPath(); x.roundRect(P,y,W-2*P,h,14); x.fill();
+    x.strokeStyle="#f3c4c0"; x.lineWidth=2; x.beginPath(); x.roundRect(P+1,y+1,W-2*P-2,h-2,13); x.stroke();
+    x.fillStyle=RED; x.beginPath(); x.roundRect(P,y,8,h,[14,0,0,14]); x.fill();
+    let ny=y+46;
+    T(note.head,P+36,ny,F(700,19),RED); ny+=18;
+    ny+=26; en.forEach(l=>{ T(l,P+36,ny,F(600,21),RED); ny+=31; });
+    ny+=14; si.forEach(l=>{ T(l,P+36,ny,F(600,21,"Sinhala"),RED); ny+=35; });
+    y+=h+46;
   }
-  // footer
-  x.fillStyle=LINE; x.fillRect(P,y,W-2*P,2); y+=44;
-  text([seller.name, seller.phone?normPhone(seller.phone):"", seller.page].filter(Boolean).join("  ·  "),W/2,y,F(500,22),MUTED,"center");
-  y+=P-10;
-  // crop to content
+  // ---- footer
+  rule(y); y+=58;
+  T(`Thank you for choosing ${seller.name}.`,W/2,y,F(600,26,"Outfit"),INK,"center"); y+=38;
+  T("This is a computer-generated invoice and does not require a signature.",W/2,y,F(500,17),MUTED,"center"); y+=P-6;
+  x.fillStyle=ORANGE; x.fillRect(0,y-10,W,10);
   const out=document.createElement("canvas"); out.width=W; out.height=y; const ox=out.getContext("2d");
   ox.fillStyle="#fff"; ox.fillRect(0,0,W,y); ox.drawImage(cv,0,0);
   return out;
 }
 async function openInvoiceShare(o, waNo){
   modalKind="invoice";
-  $("#modal").innerHTML=`<h2>Invoice ${orderNo(o)}</h2><div class="inv-prev"><div class="muted"><span class="spin"></span>Making the invoice…</div></div>`;
+  $("#modal").innerHTML=`<h2>Invoice ${invNo(o)}</h2><div class="inv-prev"><div class="muted"><span class="spin"></span>Making the invoice…</div></div>`;
   openModalBg();
   let blob, url;
   try{ const cv=await invoiceCanvas(o); blob=await new Promise(r=>cv.toBlob(r,"image/png")); url=URL.createObjectURL(blob); }
   catch(e){ $("#modal .inv-prev").innerHTML=`<div class="trk-alert bad">Could not make the invoice (${esc(e.message)}).</div>`; return; }
-  const fname=`CoverLanka-Invoice-${orderNo(o)}.png`, file=new File([blob],fname,{type:"image/png"});
+  const fname=`CoverLanka-${invNo(o)}-${orderNo(o)}.png`, file=new File([blob],fname,{type:"image/png"});
   const canShare = !!(navigator.canShare && navigator.canShare({files:[file]}));
   const number = waNo || waNumber(o.whatsapp||o.phone);
-  const caption = `*Invoice ${orderNo(o)}* 🧾\n\nඔබගේ order එකේ invoice එක මෙන්න.${invReward()?`\nඊළඟ order එක දාද්දී මේ invoice එක එවන්න — Rs. ${invReward()}ක වට්ටමක් 🎁`:""}\n\n*${invSeller().name}*`;
+  const caption = `*Invoice ${invNo(o)}*\nOrder No: *${orderNo(o)}*\n\nඔබගේ ඇණවුමේ ඉන්වොයිසිය මෙසේ එවමු.\nමුළු මුදල: *${money(orderCalc(o).total)}*${o.payment==="COD"?" (Cash on delivery)":""}${invReward()?`\n\nඊළඟ ඇණවුමේදී මෙම ඉන්වොයිසිය එවා *Rs. ${invReward()}ක වට්ටමක්* ලබාගන්න.`:""}\n\n*${invSeller().name}*`;
   if(modalKind!=="invoice") return;
-  $("#modal").innerHTML=`<h2>Invoice ${orderNo(o)}</h2>
+  $("#modal").innerHTML=`<h2>Invoice ${invNo(o)} <span class="muted" style="font-weight:500;font-size:16px">· Order ${orderNo(o)}</span></h2>
     <div class="inv-prev"><img src="${url}" alt="Invoice ${orderNo(o)}"></div>
     <p class="hint">${canShare?"Press <b>Send on WhatsApp</b>, choose WhatsApp, then choose "+esc(o.customer)+"’s chat.":"The invoice is saved to your computer, and "+esc(o.customer)+"’s WhatsApp chat opens — attach the saved invoice there."}</p>
     <div class="actions"><button class="btn" id="iv_c">Close</button><button class="btn" id="iv_dl">Download</button><button class="btn wa" id="iv_go">${ICON_WA}<span class="wa-t">Send on WhatsApp</span></button></div>`;
