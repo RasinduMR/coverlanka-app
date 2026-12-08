@@ -420,6 +420,10 @@
   #main.enter>*{animation:enterUp .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 70ms)}
   #main.enter .stats>*,#main.enter .lanes>*,#main.enter .two-1>*,#main.enter .grid4>*{animation:enterUp .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 70ms + var(--j,0) * 70ms + 60ms)}
   @keyframes enterUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+
+  /* ---------- invoice preview ---------- */
+  .inv-prev{background:var(--gray-soft);border-radius:var(--r-m);padding:12px;display:flex;justify-content:center;max-height:62vh;overflow:auto}
+  .inv-prev img{width:100%;max-width:440px;height:auto;border-radius:6px;box-shadow:0 6px 24px -10px rgba(0,0,0,.35)}
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
   /* ---------- print ---------- */
@@ -1863,8 +1867,9 @@ function bindOrderRows(){
   document.querySelectorAll("[data-wa]").forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); waMenu(b, b.dataset.wa); });
   document.querySelectorAll("[data-more]").forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); const id=b.dataset.more;
     const o=DB.orders.find(x=>x.id===id), dx=domexOn();
-    popMenu(b, `${dx?`<button data-a="dxs">${o.domexSent?"Update in Domex":"Send to Domex"}</button>${o.tracking?'<button data-a="dxc">Where is the parcel?</button>':""}`:""}<button data-a="rem">Remind me later…</button><button data-a="inv">Print invoice</button><button data-a="lbl">Print parcel label</button><button data-a="del" style="color:var(--red)">Delete order</button>`, a=>{
+    popMenu(b, `${dx?`<button data-a="dxs">${o.domexSent?"Update in Domex":"Send to Domex"}</button>${o.tracking?'<button data-a="dxc">Where is the parcel?</button>':""}`:""}<button data-a="rem">Remind me later…</button><button data-a="winv">Send invoice on WhatsApp</button><button data-a="inv">Print invoice</button><button data-a="lbl">Print parcel label</button><button data-a="del" style="color:var(--red)">Delete order</button>`, a=>{
       if(a==="rem") openReminder(null,{ customer:o.customer, phone:o.phone, orderId:o.id });
+      if(a==="winv") openInvoiceShare(o);
       if(a==="dxs") sendToDomex(o);
       if(a==="dxc") openTracking(o.id);
       if(a==="inv") printInvoice(id); if(a==="lbl") printLabel(id); if(a==="del") deleteOrder(id); }); });
@@ -2158,8 +2163,118 @@ function printInvoice(id){
     <p>Payment: <b>${esc(o.payment)}</b>${o.payment==="COD"?" — please pay "+money(c.total)+" on delivery":""}</p>
     ${o.tracking?`<p>${esc(S.courier)} tracking no: <b>${esc(o.tracking)}</b></p>`:""}
     <p style="margin-top:30px">Thank you for shopping with ${esc(S.businessName)}!</p>
+    ${(n=>n?`<div style="margin-top:22px;border:2px dashed #d62d2d;background:#fdecec;color:#d62d2d;border-radius:10px;padding:12px 16px"><b>${esc(n.en)}</b><br><span style="font-size:13px">${esc(n.en2)}</span><div style="margin-top:6px;font-weight:600">${esc(n.si)}</div></div>`:"")(invNoteLines(o))}
   </div>`);
 }
+/* ================= INVOICE IMAGE (for WhatsApp) =================
+   Drawn on a canvas so it can be shared as a picture straight into a chat. */
+function invReward(){ const v=DB.settings.invoiceReward; return v==null?150:num(v); }
+function invSeller(){ const S=DB.settings, D=domexSet();
+  return { name:S.businessName||"CoverLanka", address:S.address||D.senderAddress||"", phone:S.phone||D.senderPhone||"", page:"facebook.com/CoverLankaStore" }; }
+function invNoteLines(o){ const r=invReward(); if(!r) return null;
+  return { en:`Send us this invoice with your next order and get Rs. ${r.toLocaleString("en-US")} off.`,
+           en2:`Please mention invoice no. ${orderNo(o)} when you order.`,
+           si:`ඊළඟ order එක දාද්දී මෙම invoice එක අපට එවන්න — රු. ${r.toLocaleString("en-US")}ක වට්ටමක් ඔබට හිමි වේ.` }; }
+let _logoImg=null;
+function loadLogo(){ if(_logoImg) return Promise.resolve(_logoImg);
+  return new Promise(res=>{ const i=new Image(); i.onload=()=>{ _logoImg=i; res(i); }; i.onerror=()=>res(null); i.src="logo.png"; }); }
+async function invoiceCanvas(o){
+  await Promise.all(['500 30px Manrope','600 30px Manrope','700 30px Manrope','700 40px Outfit','400 30px Sinhala','600 30px Sinhala'].map(f=>document.fonts.load(f,"අආ Aa").catch(()=>{})));
+  const logo=await loadLogo();
+  const p=product(o.productId), c=orderCalc(o), seller=invSeller(), note=invNoteLines(o);
+  const W=1080, P=72, ORANGE="#fe5f03", INK="#14161a", MUTED="#6b7280", LINE="#e7e9ee", RED="#d62d2d";
+  const cv=document.createElement("canvas"); cv.width=W; cv.height=2000; const x=cv.getContext("2d");
+  const F=(w,s,fam)=>`${w} ${s}px ${fam||"Manrope"}, Sinhala, sans-serif`;
+  const wrap=(txt,font,maxW)=>{ x.font=font; const out=[]; String(txt||"").split("\n").forEach(par=>{ let line=""; par.split(" ").forEach(wd=>{ const t=line?line+" "+wd:wd; if(x.measureText(t).width>maxW && line){ out.push(line); line=wd; } else line=t; }); out.push(line); }); return out; };
+  const text=(t,X,Y,font,color,align)=>{ x.font=font; x.fillStyle=color||INK; x.textAlign=align||"left"; x.fillText(t,X,Y); };
+  let y=P;
+  // header
+  if(logo){ const h=92, w=logo.width*h/logo.height; x.drawImage(logo,P,y-6,w,h); } else text(seller.name,P,y+60,F(700,48,"Outfit"),ORANGE);
+  text("INVOICE",W-P,y+34,F(700,46,"Outfit"),ORANGE,"right");
+  text(orderNo(o),W-P,y+78,F(700,30),INK,"right");
+  text("Date: "+new Date((o.date||today())+"T00:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"}),W-P,y+116,F(500,24),MUTED,"right");
+  y+=150; x.fillStyle=ORANGE; x.fillRect(P,y,W-2*P,6); y+=52;
+  // bill to / from
+  const colW=(W-2*P-40)/2;
+  text("BILL TO",P,y,F(700,20),MUTED); text("FROM",P+colW+40,y,F(700,20),MUTED);
+  let yl=y+40, yr=y+40;
+  wrap(o.customer,F(700,30),colW).forEach(l=>{ text(l,P,yl,F(700,30)); yl+=40; });
+  wrap([o.address,[o.city,o.district].filter((v,i,a)=>v&&a.indexOf(v)===i).join(", ")].filter(Boolean).join("\n"),F(500,25),colW).forEach(l=>{ text(l,P,yl,F(500,25),INK); yl+=36; });
+  if(o.phone){ text(normPhone(o.phone),P,yl,F(500,25),INK); yl+=36; }
+  wrap(seller.name,F(700,30),colW).forEach(l=>{ text(l,P+colW+40,yr,F(700,30)); yr+=40; });
+  wrap(seller.address,F(500,25),colW).forEach(l=>{ text(l,P+colW+40,yr,F(500,25),INK); yr+=36; });
+  if(seller.phone){ text(normPhone(seller.phone),P+colW+40,yr,F(500,25),INK); yr+=36; }
+  y=Math.max(yl,yr)+30;
+  // items
+  const cQty=W-P-430, cUnit=W-P-210, cAmt=W-P;
+  x.fillStyle="#f4f5f7"; x.fillRect(P,y,W-2*P,58);
+  text("ITEM",P+20,y+38,F(700,20),MUTED); text("QTY",cQty,y+38,F(700,20),MUTED,"right"); text("UNIT PRICE",cUnit,y+38,F(700,20),MUTED,"right"); text("AMOUNT",cAmt-20,y+38,F(700,20),MUTED,"right");
+  y+=58;
+  const row=(label,qty,unit,amt,opt={})=>{ const lines=wrap(label,F(opt.bold?700:500,27),cQty-P-140); const h=Math.max(70,lines.length*36+34);
+    lines.forEach((l,i)=>text(l,P+20,y+46+i*36,F(opt.bold?700:500,27),opt.color||INK));
+    if(qty!=="") text(String(qty),cQty,y+46,F(500,27),INK,"right"); if(unit!=="") text(unit,cUnit,y+46,F(500,27),INK,"right");
+    text(amt,cAmt-20,y+46,F(opt.bold?700:600,27),opt.color||INK,"right");
+    y+=h; x.fillStyle=LINE; x.fillRect(P,y-1,W-2*P,2); };
+  row(p?p.name:"Raincoat", c.qty, money(o.price), money(c.subtotal));
+  if(num(o.discount)) row("Discount","","","-"+money(o.discount),{color:"#1a7f4b"});
+  row("Delivery charge","","",money(o.delivery));
+  // total band
+  y+=18; x.fillStyle=ORANGE; x.beginPath(); x.roundRect(P,y,W-2*P,88,16); x.fill();
+  text("TOTAL",P+28,y+57,F(700,30,"Outfit"),"#fff"); text(money(c.total),W-P-28,y+60,F(700,42,"Outfit"),"#fff","right");
+  y+=128;
+  // payment + tracking
+  const payTxt = o.payment==="COD" ? `Payment: Cash on delivery — please pay ${money(c.total)} to the courier.` : "Payment: Paid — thank you!";
+  wrap(payTxt,F(600,26),W-2*P).forEach(l=>{ text(l,P,y,F(600,26)); y+=38; });
+  if(o.tracking){ text(`${DB.settings.courier||"Domex"} tracking no: ${o.tracking}`,P,y,F(500,25),MUTED); y+=36; }
+  y+=24;
+  text(`Thank you for shopping with ${seller.name}!`,P,y,F(700,30,"Outfit"),INK); y+=50;
+  // next-order reward (red)
+  if(note){
+    const en=wrap(note.en,F(700,27),W-2*P-60), en2=wrap(note.en2,F(500,23),W-2*P-60), si=wrap(note.si,F(600,26,"Sinhala"),W-2*P-60);
+    const h=34+en.length*38+en2.length*32+16+si.length*42+26;
+    x.fillStyle="#fdecec"; x.beginPath(); x.roundRect(P,y,W-2*P,h,16); x.fill();
+    x.strokeStyle=RED; x.lineWidth=3; x.setLineDash([12,8]); x.beginPath(); x.roundRect(P+1.5,y+1.5,W-2*P-3,h-3,15); x.stroke(); x.setLineDash([]);
+    let ny=y+52;
+    en.forEach(l=>{ text(l,P+30,ny,F(700,27),RED); ny+=38; });
+    en2.forEach(l=>{ text(l,P+30,ny-4,F(500,23),RED); ny+=32; });
+    ny+=16; si.forEach(l=>{ text(l,P+30,ny,F(600,26,"Sinhala"),RED); ny+=42; });
+    y+=h+40;
+  }
+  // footer
+  x.fillStyle=LINE; x.fillRect(P,y,W-2*P,2); y+=44;
+  text([seller.name, seller.phone?normPhone(seller.phone):"", seller.page].filter(Boolean).join("  ·  "),W/2,y,F(500,22),MUTED,"center");
+  y+=P-10;
+  // crop to content
+  const out=document.createElement("canvas"); out.width=W; out.height=y; const ox=out.getContext("2d");
+  ox.fillStyle="#fff"; ox.fillRect(0,0,W,y); ox.drawImage(cv,0,0);
+  return out;
+}
+async function openInvoiceShare(o, waNo){
+  modalKind="invoice";
+  $("#modal").innerHTML=`<h2>Invoice ${orderNo(o)}</h2><div class="inv-prev"><div class="muted"><span class="spin"></span>Making the invoice…</div></div>`;
+  openModalBg();
+  let blob, url;
+  try{ const cv=await invoiceCanvas(o); blob=await new Promise(r=>cv.toBlob(r,"image/png")); url=URL.createObjectURL(blob); }
+  catch(e){ $("#modal .inv-prev").innerHTML=`<div class="trk-alert bad">Could not make the invoice (${esc(e.message)}).</div>`; return; }
+  const fname=`CoverLanka-Invoice-${orderNo(o)}.png`, file=new File([blob],fname,{type:"image/png"});
+  const canShare = !!(navigator.canShare && navigator.canShare({files:[file]}));
+  const number = waNo || waNumber(o.whatsapp||o.phone);
+  const caption = `*Invoice ${orderNo(o)}* 🧾\n\nඔබගේ order එකේ invoice එක මෙන්න.${invReward()?`\nඊළඟ order එක දාද්දී මේ invoice එක එවන්න — Rs. ${invReward()}ක වට්ටමක් 🎁`:""}\n\n*${invSeller().name}*`;
+  if(modalKind!=="invoice") return;
+  $("#modal").innerHTML=`<h2>Invoice ${orderNo(o)}</h2>
+    <div class="inv-prev"><img src="${url}" alt="Invoice ${orderNo(o)}"></div>
+    <p class="hint">${canShare?"Press <b>Send on WhatsApp</b>, choose WhatsApp, then choose "+esc(o.customer)+"’s chat.":"The invoice is saved to your computer, and "+esc(o.customer)+"’s WhatsApp chat opens — attach the saved invoice there."}</p>
+    <div class="actions"><button class="btn" id="iv_c">Close</button><button class="btn" id="iv_dl">Download</button><button class="btn wa" id="iv_go">${ICON_WA}<span class="wa-t">Send on WhatsApp</span></button></div>`;
+  const download=()=>{ const a=document.createElement("a"); a.href=url; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); };
+  $("#iv_c").onclick=closeModal; $("#iv_dl").onclick=download;
+  $("#iv_go").onclick=async()=>{
+    if(canShare){ try{ await navigator.share({ files:[file], text:caption }); (o.waLog=o.waLog||[]).push({date:today(),what:"invoice"}); o.invoiceSent=today(); saveDB(); closeModal(); toast("Invoice shared"); }catch(e){ if(e.name!=="AbortError") alert("Could not share: "+e.message); } return; }
+    download(); o.invoiceSent=today(); saveDB();
+    if(number && number.length>=11) setTimeout(()=>openWhatsApp(o, number, caption), 400);
+    closeModal(); toast("Invoice saved — attach it in the WhatsApp chat");
+  };
+}
+
 function printLabel(id){
   const o=DB.orders.find(x=>x.id===id); const c=orderCalc(o); const S=DB.settings;
   doPrint(`<div class="label">
@@ -2573,7 +2688,7 @@ function waMenu(btn, id){
     (nums.length>1?`<div class="seg" style="margin:2px 8px 8px;display:flex">${nums.map((n,i)=>`<button data-n="${i}" class="${i===pick?"on":""}" style="flex:1;text-align:center">${esc(n.show)}<br><span style="font-weight:500;font-size:11px">${n.label}</span></button>`).join("")}</div>`
       :`<div class="mh" style="padding-top:0;color:var(--ink);font-weight:700">${esc(nums[0].show)} <span class="muted" style="font-weight:500">· ${nums[0].label}</span></div>`)+
     (DB.settings.wa||[]).map((t,i)=>`<button data-i="${i}">${esc(t.name)}</button>`).join("")+
-    `<hr><button data-i="new" style="color:var(--brand-ink);font-weight:700">+ Write your own message…</button><button data-i="-1">Empty message</button><button data-i="manage" class="muted">Edit saved messages</button>`; };
+    `<hr><button data-i="inv" style="font-weight:700">🧾 Send the invoice</button><button data-i="new" style="color:var(--brand-ink);font-weight:700">+ Write your own message…</button><button data-i="-1">Empty message</button><button data-i="manage" class="muted">Edit saved messages</button>`; };
   draw(); document.body.appendChild(m); _menuAt=Date.now();
   const r=btn.getBoundingClientRect(); const w=m.offsetWidth, h=m.offsetHeight;
   m.style.left=Math.max(8,Math.min(window.innerWidth-w-8, r.right-w))+"px";
@@ -2582,6 +2697,7 @@ function waMenu(btn, id){
     const nb=e.target.closest("[data-n]"); if(nb){ pick=+nb.dataset.n; draw(); return; }
     const b=e.target.closest("[data-i]"); if(!b) return; closeMenus();
     if(b.dataset.i==="new"){ openWaCompose(o, nums, pick); return; }
+    if(b.dataset.i==="inv"){ openInvoiceShare(o, nums[pick].w); return; }
     if(b.dataset.i==="manage"){ page="settings"; render(); setTimeout(()=>{ const el=$("#waList"); if(el) el.scrollIntoView({behavior:"smooth",block:"center"}); },80); return; }
     const i=+b.dataset.i; openWhatsApp(o, nums[pick].w, i<0?"":fillTemplate(DB.settings.wa[i].text,o)); });
 }
@@ -2782,6 +2898,11 @@ function renderSettings(){
       <div class="row" style="margin-top:10px"><button class="btn primary" id="s_keysave">Save Claude settings</button><span id="s_keymsg" class="muted">${S.claudeKey?"Key saved":"Not connected"}</span></div>
     </div>
 
+    <div class="panel"><h3>Invoice reward</h3>
+      <p class="hint" style="margin-top:0">Shown in red at the bottom of every invoice: customers who send the invoice with their next order get this discount. Set 0 to hide it.</p>
+      <div class="row"><div style="max-width:220px"><label for="s_invrw">Discount on the next order (Rs.)</label><input id="s_invrw" type="number" min="0" step="10" value="${invReward()}"></div><div class="spacer"></div><button class="btn primary" id="s_invsave" style="align-self:flex-end">Save</button></div>
+    </div>
+
     <div class="panel"><h3>WhatsApp messages</h3>
       <p class="hint" style="margin-top:0">These appear when you press WhatsApp on an order. You can use: {name} {fullname} {orderNo} {qty} {total} {tracking} {courier} {business}</p>
       <div id="waList"></div>
@@ -2955,6 +3076,7 @@ function renderSettings(){
     if(d.id===myDeviceId()) await disableNotifications(); else { DB.devices=DB.devices.filter(x=>x.id!==d.id); saveDB(); } render(); });
   $("#np_orders").onchange=e=>{ S.notifyNewOrders=e.target.checked; saveDB(); toast(e.target.checked?"New-order notifications on":"New-order notifications off"); };
   $("#np_dlv").onchange=e=>{ S.notifyDelivered=e.target.checked; saveDB(); toast(e.target.checked?"Delivery notifications on":"Delivery notifications off"); };
+  $("#s_invsave").onclick=()=>{ S.invoiceReward=Math.max(0,num($("#s_invrw").value)); saveDB(); toast(S.invoiceReward?"Invoice reward: Rs. "+S.invoiceReward:"Invoice reward hidden"); };
   $("#np_rem").onchange=e=>{ S.notifyReminders=e.target.checked; saveDB(); toast(e.target.checked?"Reminder notifications on":"Reminder notifications off"); };
   // Google Drive backup
   if($("#dr_now")) $("#dr_now").onclick=async ()=>{ const b=$("#dr_now"); b.disabled=true; b.innerHTML='<span class="spin"></span>Backing up…';
