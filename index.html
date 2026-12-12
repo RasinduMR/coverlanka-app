@@ -308,6 +308,10 @@
   .dxchip.ok{background:var(--green-soft);color:var(--green)}
   .dxchip.bad{background:var(--red-soft);color:var(--red)}
   .dxchip:hover{border-color:currentColor}
+  .cdot{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:-1px;margin-right:5px;box-shadow:0 0 0 1px rgba(0,0,0,.18)}
+  .cchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .cchip{font-size:12.5px;padding:3px 9px;border-radius:999px;background:var(--soft,rgba(0,0,0,.05));white-space:nowrap}
+  .cchip.out{color:var(--red)}
   .dxbar{display:inline-flex;gap:2px}
   .dxbar i{width:6px;height:6px;border-radius:2px;background:currentColor;opacity:.22}
   .dxbar i.on{opacity:1}
@@ -1096,7 +1100,7 @@ function notifyNewOrder(o){
   if(DB.settings.notifyNewOrders===false || !(DB.devices||[]).length) return;
   const c=orderCalc(o), p=product(o.productId);
   const place=[o.city,o.district].filter(Boolean)[0]||"";
-  sendPush({ title:"New order "+orderNo(o), body:[o.customer, c.qty+" × "+(p?p.name:"raincoat"), money(c.total), place].filter(Boolean).join(" · "), tag:"order-"+o.id, url:"./#orders" })
+  sendPush({ title:"New order "+orderNo(o), body:[o.customer, c.qty+" × "+itemName(o), money(c.total), place].filter(Boolean).join(" · "), tag:"order-"+o.id, url:"./#orders" })
     .catch(e=>console.warn("Notification:", e.message));
 }
 
@@ -1123,7 +1127,7 @@ function domexParcel(o){
     beforeDelivered:due.toISOString(), itemType:D.itemType,
     senderName:D.senderName||S.businessName||"CoverLanka", senderAddress:D.senderAddress||S.address||"Matara", senderContactNo:String(D.senderPhone||S.phone||"").replace(/\s/g,"").slice(0,15),
     receiverName:o.customer, receiverAddress:o.address||o.city, receiverCity:o.city||o.district, receiverContactNo1:o.phone, receiverContactNo2:ph2,
-    packageDesc:(p?p.name:"Raincoat")+" x "+c.qty, weight:kg, remark:"", createdUser:S.businessName||"CoverLanka", keyValue:0,
+    packageDesc:itemName(o)+" x "+c.qty, weight:kg, remark:"", createdUser:S.businessName||"CoverLanka", keyValue:0,
     totalCharges:Math.max(1, Math.round(c.total)),   // the full amount Domex collects (the API does not add a delivery fee)
     noOfPcs:1 };
 }
@@ -1292,7 +1296,7 @@ const TRASH_KIND={orders:"Order",quotes:"Quotation",restocks:"Stock entry",expen
 function trashLabel(col,it){
   if(col==="orders") return orderNo(it)+" — "+(it.customer||"");
   if(col==="quotes") return quoteNo(it)+" — "+(it.customer||"");
-  if(col==="restocks"){ const p=product(it.productId); return (it.qty||0)+" × "+(p?p.name:"item")+" ("+(it.date||"")+")"; }
+  if(col==="restocks"){ const p=product(it.productId); return (it.qty||0)+" × "+(p?p.name:"item")+(it.colour?" "+it.colour:"")+" ("+(it.date||"")+")"; }
   if(col==="expenses") return (it.description||it.category||"Expense")+" — "+money(it.amount);
   if(col==="reminders") return (it.customer||"Customer")+" — "+(it.note||"")+" ("+(it.date||"")+")";
   return it.name||"";
@@ -1351,6 +1355,19 @@ function stockOf(p){
   const status = available<=0 ? "Out of stock" : (available<=num(p.reorder) ? "Low stock" : "OK");
   return { stockIn, sold, available, status };
 }
+/* Colours: a product can come in several colours. Entries saved before colours existed count as the product's first colour. */
+function colours(p){ return (p&&Array.isArray(p.colours))?p.colours:[]; }
+function colourOf(rec,p){ const cs=colours(p); return (rec&&rec.colour) || cs[0] || ""; }
+function stockByColour(p, skipOrderId){
+  return colours(p).map(c=>{
+    const stockIn=DB.restocks.filter(r=>r.productId===p.id && colourOf(r,p)===c).reduce((a,r)=>a+num(r.qty),0);
+    const sold=DB.orders.filter(o=>o.productId===p.id && o.id!==skipOrderId && countsTowardStock(o) && colourOf(o,p)===c).reduce((a,o)=>a+(num(o.qty)||1),0);
+    const available=stockIn-sold;
+    return { colour:c, stockIn, sold, available, status: available<=0?"Out of stock":"OK" };
+  });
+}
+function itemName(o){ const p=product(o.productId); const c=colourOf(o,p); return (p?p.name:"Raincoat")+(c&&colours(p).length>1?" ("+c+")":""); }
+function colourDot(c){ const k=String(c||"").toLowerCase(); const map={black:"#222",green:"#2e9e4f",blue:"#2f6fd6",navy:"#1f2f5c",red:"#d63b3b",yellow:"#f2c230",grey:"#8a8f98",gray:"#8a8f98",white:"#f4f4f4",orange:"#fe5f03",pink:"#e86aa6",purple:"#7a4bc9",brown:"#7a5230"}; const col=map[k]||"#bbb"; return `<i class="cdot" style="background:${col}"></i>`; }
 function stockClass(s){ return s==="OK"?"ok":(s==="Low stock"?"low":"out"); }
 
 /* Money picture for the whole business (all time) */
@@ -1697,7 +1714,7 @@ function renderDashboard(){
   const net = sales - pcost - courier - exps;
   const codDue = dispatched.filter(o=>o.payment==="COD").reduce((a,o)=>a+orderCalc(o).total,0);
   const pipeline = pending.reduce((a,o)=>a+orderCalc(o).total,0);
-  const alerts = DB.products.filter(p=>p.active!==false).map(p=>({p,s:stockOf(p)})).filter(x=>x.s.status!=="OK");
+  const alerts = DB.products.filter(p=>p.active!==false).flatMap(p=>{ const cs=stockByColour(p); if(cs.length>1) return cs.filter(x=>x.available<=num(p.reorder)).map(x=>({p:{...p,name:p.name+" ("+x.colour+")"},s:{available:x.available,status:x.available<=0?"Out of stock":"Low stock"}})); return [{p,s:stockOf(p)}]; }).filter(x=>x.s.status!=="OK");
   const recent = [...DB.orders].sort((a,b)=>b.no-a.no).slice(0,6);
   const M = businessMoney();
   const pct = M.capital ? Math.round(M.worth/M.capital*100) : 0;
@@ -1825,7 +1842,7 @@ function ordersTable(list, compact){
   ${list.map(o=>{ const c=orderCalc(o); const place=[o.city,o.district].filter((x,i,a)=>x&&a.indexOf(x)===i).join(", "); return `<tr>
     <td class="c-no" style="white-space:nowrap"><b>${orderNo(o)}</b><div class="cell2">${esc(o.date)}</div></td>
     <td class="c-cust"><span class="cell1">${esc(o.customer)}</span><div class="cell2">${esc(o.phone)}${place?" · "+esc(place):""}</div></td>
-    <td class="num c-qty">${c.qty}</td><td class="num c-tot">${money(c.total)}<div class="cell2">${esc(o.payment)}${c.qty>1?" · "+c.qty+" pcs":""}</div></td>
+    <td class="num c-qty">${c.qty}</td><td class="num c-tot">${money(c.total)}<div class="cell2">${esc(o.payment)}${c.qty>1?" · "+c.qty+" pcs":""}${colours(product(o.productId)).length>1?" · "+esc(colourOf(o,product(o.productId))):""}</div></td>
     <td class="c-st"><select class="status s-${o.status}" data-st="${o.id}" aria-label="Status of ${orderNo(o)}">${STATUSES.map(s=>`<option ${s===o.status?"selected":""}>${s}</option>`).join("")}</select></td>
     ${compact?"":`<td class="c-trk" style="white-space:nowrap">${dxChip(o)}${o.tracking&&dxStep(o)>=0?`<div class="cell2">${esc(o.tracking)}</div>`:""}</td>`}
     <td class="actions-cell">
@@ -1934,6 +1951,7 @@ function openOrder(id, prefill, imageFile, onSaved){
     </div>
     <div class="grid3" style="margin-top:12px">
       <div><label>Product</label><select id="f_product">${prods.map(p=>`<option value="${p.id}" ${p.id===v.productId?"selected":""}>${esc(p.name)} — ${stockOf(p).available} left</option>`).join("")}</select></div>
+      <div id="f_colourBox"><label>Colour</label><select id="f_colour"></select></div>
       <div><label>Qty</label><input type="number" min="1" id="f_qty" value="${esc(v.qty)}"></div>
       <div><label>Unit price (Rs.)</label><input type="number" id="f_price" value="${esc(v.price)}"></div>
       <div><label>Discount (Rs.)</label><input type="number" id="f_discount" value="${esc(v.discount)}"><div class="hint" id="bulkHint"></div></div>
@@ -1949,7 +1967,7 @@ function openOrder(id, prefill, imageFile, onSaved){
   openModalBg();
   const read = ()=>({
     date:$("#f_date").value||today(), status:$("#f_status").value, customer:$("#f_customer").value.trim(), phone:$("#f_phone").value.trim(), whatsapp:$("#f_whatsapp").value.trim(),
-    address:$("#f_address").value.trim(), city:$("#f_city").value.trim(), district:$("#f_district").value, payment:$("#f_payment").value, productId:$("#f_product").value,
+    address:$("#f_address").value.trim(), city:$("#f_city").value.trim(), district:$("#f_district").value, payment:$("#f_payment").value, productId:$("#f_product").value, colour:($("#f_colourBox").style.display==="none"?"":$("#f_colour").value),
     qty:Math.max(1,parseInt($("#f_qty").value)||1), price:num($("#f_price").value), discount:num($("#f_discount").value),
     delivery:num($("#f_delivery").value), courierCost:num($("#f_courier").value), tracking:expandTracking($("#f_tracking").value, o&&o.id), notes:$("#f_notes").value.trim()
   });
@@ -1969,7 +1987,9 @@ function openOrder(id, prefill, imageFile, onSaved){
     const d = read(); const c = orderCalc(d);
     $("#f_total").innerHTML = `<span>Customer pays: <b>${money(c.total)}</b></span><span>Product cost: ${money(c.productCost)}</span><span>Profit on this order: <b>${money(c.profit)}</b></span>`;
     const p = product(d.productId); let warn="";
-    if(p){ const s=stockOf(p); const already = (o && o.productId===p.id && countsTowardStock(o)) ? (num(o.qty)||1) : 0;
+    if(p && colours(p).length>1){ const cs=stockByColour(p, o&&o.id).find(x=>x.colour===d.colour);
+      if(cs && countsTowardStock(d) && d.qty > cs.available) warn = "Not enough "+d.colour+" stock: only "+Math.max(0,cs.available)+" available."; }
+    else if(p){ const s=stockOf(p); const already = (o && o.productId===p.id && countsTowardStock(o)) ? (num(o.qty)||1) : 0;
       if(countsTowardStock(d) && d.qty > s.available + already) warn = "Not enough stock: only "+(s.available+already)+" available."; }
     $("#f_warn").textContent = warn; $("#f_warn").style.color = warn?"var(--red)":"";
     // weight-based delivery
@@ -1989,7 +2009,14 @@ function openOrder(id, prefill, imageFile, onSaved){
       const u=$("#useCust"); if(u) u.onclick=(e)=>{ e.preventDefault(); $("#f_customer").value=$("#f_customer").value||cu.name; $("#f_address").value=cu.address||""; $("#f_city").value=cu.city||""; $("#f_district").value=cu.district||""; upd(); };
     } else h.textContent="";
   };
-  $("#f_product").onchange = ()=>{ const p=product($("#f_product").value); if(p) $("#f_price").value=p.price; upd(); };
+  const fillColours=(keep)=>{ const p=product($("#f_product").value), cs=p?stockByColour(p, o&&o.id):[]; const box=$("#f_colourBox"), sel=$("#f_colour");
+    if(cs.length<2){ box.style.display="none"; sel.innerHTML=""; return; }
+    box.style.display="";
+    let want=keep || (o&&o.productId===p.id?colourOf(o,p):"");
+    if(!want){ const best=[...cs].sort((a,b)=>b.available-a.available)[0]; want=best.colour; }
+    sel.innerHTML=cs.map(x=>`<option value="${esc(x.colour)}" ${x.colour===want?"selected":""}>${esc(x.colour)} — ${Math.max(0,x.available)} left</option>`).join(""); };
+  fillColours(v.colour);
+  $("#f_product").onchange = ()=>{ const p=product($("#f_product").value); if(p) $("#f_price").value=p.price; fillColours(); upd(); };
   ["#f_delivery","#f_courier"].forEach(id=>$(id).addEventListener("input",()=>{ autoDel=false; }));
   $("#modal").querySelectorAll("input,select,textarea").forEach(el=>el.addEventListener("input",upd));
   upd();
@@ -2205,7 +2232,7 @@ async function invoiceCanvas(o){
   x.fillStyle=INK; x.beginPath(); x.roundRect(P,y,W-2*P,56,10); x.fill();
   T("#",cNo,y+36,F(700,17),"#fff"); T("DESCRIPTION",cDesc,y+36,F(700,17),"#fff"); T("QTY",cQty,y+36,F(700,17),"#fff","right"); T("RATE",cRate,y+36,F(700,17),"#fff","right"); T("AMOUNT",cAmt,y+36,F(700,17),"#fff","right");
   y+=56;
-  const lines=wrap(p?p.name:"Raincoat",F(600,23),cQty-cDesc-90), rh=Math.max(78,lines.length*32+46);
+  const lines=wrap(itemName(o),F(600,23),cQty-cDesc-90), rh=Math.max(78,lines.length*32+46);
   T("1",cNo,y+48,F(600,22),INK2);
   lines.forEach((l,i)=>T(l,cDesc,y+48+i*32,F(600,23),INK));
   T(String(c.qty),cQty,y+48,F(500,22),INK2,"right"); T(money(o.price),cRate,y+48,F(500,22),INK2,"right"); T(money(c.subtotal),cAmt,y+48,F(700,22),INK,"right");
@@ -2521,14 +2548,14 @@ function renderStock(){
     <div class="row"><div><h1>Stock</h1><p class="sub">Stock goes down automatically when you add an order (cancelled & returned orders don’t count).</p></div>
       <div class="spacer"></div><button class="btn" id="pNew">+ New product</button><button class="btn primary" id="rNew">+ Add stock</button></div>
     <div class="panel"><table><thead><tr><th>Code</th><th>Product</th><th class="num">Cost price</th><th class="num">Selling price</th><th class="num">Profit / item</th><th class="num">Stock in</th><th class="num">Sold</th><th class="num">Available</th><th>Status</th><th></th></tr></thead><tbody>
-      ${rows.map(({p,s})=>`<tr style="${p.active===false?"opacity:.5":""}"><td>${esc(p.code)}</td><td><b>${esc(p.name)}</b>${p.active===false?" (hidden)":""}</td>
+      ${rows.map(({p,s})=>`<tr style="${p.active===false?"opacity:.5":""}"><td>${esc(p.code)}</td><td><b>${esc(p.name)}</b>${p.active===false?" (hidden)":""}${colours(p).length>1?`<div class="cchips">${stockByColour(p).map(x=>`<span class="cchip ${x.available<=0?"out":""}">${colourDot(x.colour)}${esc(x.colour)} <b>${Math.max(0,x.available)}</b></span>`).join("")}</div>`:""}</td>
         <td class="num">${money(p.cost)}</td><td class="num">${money(p.price)}</td><td class="num">${money(num(p.price)-num(p.cost))}</td><td class="num">${s.stockIn}</td><td class="num">${s.sold}</td>
         <td class="num"><b>${s.available}</b></td><td class="${stockClass(s.status)}">${s.status}</td>
         <td><button class="btn sm" data-pedit="${p.id}">Edit</button></td></tr>`).join("")}
     </tbody></table></div>
     <div class="panel"><h3>Stock bought (history)</h3>
       ${hist.length?`<table><thead><tr><th>Date</th><th>Product</th><th class="num">Qty</th><th class="num">Amount paid</th><th>Note</th><th></th></tr></thead><tbody>
-      ${hist.map(r=>{const p=product(r.productId);return `<tr><td>${esc(r.date)}</td><td>${esc(p?p.name:"?")}</td><td class="num">${esc(r.qty)}</td><td class="num">${money(r.amountPaid)}</td><td>${esc(r.note)}</td><td><button class="btn sm danger" data-rdel="${r.id}">Remove</button></td></tr>`}).join("")}
+      ${hist.map(r=>{const p=product(r.productId);return `<tr><td>${esc(r.date)}</td><td>${esc(p?p.name:"?")}${colours(p).length>1?" · "+colourDot(colourOf(r,p))+esc(colourOf(r,p)):""}</td><td class="num">${esc(r.qty)}</td><td class="num">${money(r.amountPaid)}</td><td>${esc(r.note)}</td><td><button class="btn sm danger" data-rdel="${r.id}">Remove</button></td></tr>`}).join("")}
       </tbody></table>`:`<div class="empty">No stock entries.</div>`}
       <p class="hint">Transport for bringing stock goes in Expenses → “Stock transport”.</p>
     </div>`;
@@ -2552,6 +2579,7 @@ function openProduct(id){
       <div><label>Selling price (Rs.)</label><input type="number" id="p_price" value="${esc(v.price)}"></div>
       <div><label>Warn me when stock is at or below</label><input type="number" id="p_reorder" value="${esc(v.reorder)}"></div>
       <div><label>Weight of one (kg) — for delivery charges</label><input type="number" step="0.1" id="p_weight" value="${esc(v.weightKg==null?1:v.weightKg)}"></div>
+      <div class="full"><label>Colours (comma separated — the first one is the colour of old stock entries that have no colour)</label><input id="p_cols" value="${esc(colours(v).join(", "))}" placeholder="e.g. Black, Green"></div>
       ${p?`<div><label>Show in new orders</label><select id="p_active"><option value="1" ${v.active!==false?"selected":""}>Yes</option><option value="0" ${v.active===false?"selected":""}>No (hide)</option></select></div>`:`<div><label>Opening stock</label><input type="number" id="p_open" value="0"></div>`}
     </div>
     <p class="hint">Changing the cost price only affects new orders. Old orders keep the cost they were saved with.</p>
@@ -2561,6 +2589,10 @@ function openProduct(id){
   $("#p_save").onclick=()=>{
     const d={ code:$("#p_code").value.trim(), name:$("#p_name").value.trim(), cost:num($("#p_cost").value), price:num($("#p_price").value), reorder:num($("#p_reorder").value), weightKg:num($("#p_weight").value)||1 };
     if(!d.name){ alert("Please enter a product name."); return; }
+    const cols=[...new Set($("#p_cols").value.split(",").map(x=>x.trim().replace(/\s+/g," ")).filter(Boolean).map(x=>x.charAt(0).toUpperCase()+x.slice(1)))];
+    if(p && colours(p).length){ const gone=colours(p).filter(c=>!cols.includes(c)); const used=gone.filter(c=>DB.restocks.some(r=>r.productId===p.id&&r.colour===c)||DB.orders.some(o=>o.productId===p.id&&o.colour===c));
+      if(used.length){ alert("You can't remove "+used.join(", ")+" — stock entries or orders use it. Keep it in the list."); return; } }
+    d.colours=cols;
     if(p){ Object.assign(p,d); p.active = $("#p_active").value==="1"; }
     else { const np={ id:uid(), active:true, ...d }; DB.products.push(np); const op=num($("#p_open").value); if(op) DB.restocks.push({id:uid(),date:today(),productId:np.id,qty:op,amountPaid:op*d.cost,note:"Opening stock"}); }
     saveDB(); closeModal(); toast("Product saved"); render();
@@ -2573,6 +2605,8 @@ function openRestock(){
     <div class="grid2">
       <div><label>Date</label><input type="date" id="r_date" value="${today()}"></div>
       <div><label>Product</label><select id="r_prod">${prods.map(p=>`<option value="${p.id}">${esc(p.name)} (${esc(p.code)})</option>`).join("")}</select></div>
+      <div><label>Colour</label><select id="r_colsel"></select><input id="r_colnew" placeholder="Colour name, e.g. Green" style="display:none;margin-top:6px"></div>
+      <div id="r_baseBox" style="display:none"><label id="r_baseLbl">Colour of the stock you already have</label><input id="r_base" value="Black"></div>
       <div><label>Quantity received</label><input type="number" min="1" id="r_qty" value="10"></div>
       <div><label>Amount paid to supplier (Rs.)</label><input type="number" id="r_paid"></div>
       <div class="full"><label>Note</label><input id="r_note" placeholder="e.g. supplier name"></div>
@@ -2581,12 +2615,30 @@ function openRestock(){
     <div class="actions"><button class="btn" id="r_cancel">Cancel</button><button class="btn primary" id="r_save">Add stock</button></div>`;
   openModalBg();
   const fill=()=>{ const p=product($("#r_prod").value); $("#r_paid").value=(parseInt($("#r_qty").value)||0)*(p?num(p.cost):0); };
-  $("#r_qty").oninput=fill; $("#r_prod").onchange=fill; fill();
+  const cap=s=>{ s=String(s||"").trim().replace(/\s+/g," "); return s?s.charAt(0).toUpperCase()+s.slice(1):""; };
+  const colUI=()=>{ const p=product($("#r_prod").value), cs=colours(p), sel=$("#r_colsel");
+    sel.innerHTML=(cs.length?cs.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join(""):`<option value="">No colour</option>`)+`<option value="__new">+ New colour…</option>`;
+    newUI(); };
+  const newUI=()=>{ const p=product($("#r_prod").value), isNew=$("#r_colsel").value==="__new";
+    $("#r_colnew").style.display=isNew?"":"none"; if(isNew) $("#r_colnew").focus();
+    const had=p?stockOf(p).stockIn:0;
+    $("#r_baseBox").style.display=(isNew && p && !colours(p).length && had>0)?"":"none";
+    $("#r_baseLbl").textContent="Colour of the "+had+" you already had"; };
+  $("#r_colsel").onchange=newUI;
+  $("#r_qty").oninput=fill; $("#r_prod").onchange=()=>{ fill(); colUI(); }; fill(); colUI();
   $("#r_cancel").onclick=closeModal;
   $("#r_save").onclick=()=>{
     const qty=parseInt($("#r_qty").value)||0; if(qty<=0){ alert("Enter a quantity."); return; }
-    DB.restocks.push({id:uid(),date:$("#r_date").value||today(),productId:$("#r_prod").value,qty,amountPaid:num($("#r_paid").value),note:$("#r_note").value.trim()});
-    saveDB(); closeModal(); toast(qty+" added to stock"); render();
+    const p=product($("#r_prod").value); let colour=$("#r_colsel").value;
+    if(colour==="__new"){
+      colour=cap($("#r_colnew").value); if(!colour){ alert("Type the colour name."); $("#r_colnew").focus(); return; }
+      const cs=[...colours(p)];
+      if(!cs.length && stockOf(p).stockIn>0){ const base=cap($("#r_base").value); if(!base){ alert("Type the colour of the stock you already had."); return; } cs.push(base); }
+      if(!cs.some(c=>c.toLowerCase()===colour.toLowerCase())) cs.push(colour); else colour=cs.find(c=>c.toLowerCase()===colour.toLowerCase());
+      p.colours=cs;
+    }
+    DB.restocks.push({id:uid(),date:$("#r_date").value||today(),productId:p.id,colour:colour||"",qty,amountPaid:num($("#r_paid").value),note:$("#r_note").value.trim()});
+    saveDB(); closeModal(); toast(qty+(colour?" "+colour:"")+" added to stock"); render();
   };
 }
 
@@ -3136,7 +3188,7 @@ const csvq=v=>{ v=String(v??""); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""'
 function exportOrdersCSV(){
   const head=["Order No","Date","Customer","Phone","WhatsApp","Address","City","District","Product","Qty","Unit Price","Discount","Delivery Charge","Courier Cost","Total","Product Cost","Profit","Payment","Status","Tracking","Notes"];
   const rows=[...DB.orders].sort((a,b)=>a.no-b.no).map(o=>{ const c=orderCalc(o); const p=product(o.productId);
-    return [orderNo(o),o.date,o.customer,o.phone,o.whatsapp||"",o.address,o.city,o.district,p?p.name:"",c.qty,o.price,o.discount,o.delivery,o.courierCost,c.total,c.productCost,c.profit,o.payment,o.status,o.tracking,o.notes].map(csvq).join(","); });
+    return [orderNo(o),o.date,o.customer,o.phone,o.whatsapp||"",o.address,o.city,o.district,itemName(o),c.qty,o.price,o.discount,o.delivery,o.courierCost,c.total,c.productCost,c.profit,o.payment,o.status,o.tracking,o.notes].map(csvq).join(","); });
   download("coverlanka-orders-"+today()+".csv", "﻿"+[head.join(","),...rows].join("\r\n"), "text/csv");
 }
 function exportCustomersCSV(){
