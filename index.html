@@ -1168,7 +1168,9 @@ function applyDomexStatus(o, arr){
     .map(e=>({ d:e.statusDate, c:String(e.statusCode||"").toUpperCase(), t:String(e.status||""), r:String(e.remark||"") }));
   o.domex={ code, text:DOMEX_STATUS[code]||last.status||code, at:last.statusDate, checked:new Date().toISOString(), events };
   let changed = prev!==code;
-  if((code==="D"||code==="PS") && o.status==="Dispatched"){ o.status="Delivered"; o.deliveredDate=String(last.statusDate||"").slice(0,10)||today(); changed=true; notifyParcel(o,"delivered"); }
+  // Delivered if ANY event says delivered — later events (e.g. cash received / deposited) must not hide it
+  const dlv=events.find(e=>e.c==="D"||e.c==="PS"||/^\s*delivered\s*$/i.test(e.t)) || events.find(e=>/cash\s*(received|collected|deposit)/i.test(e.t));
+  if(dlv && (o.status==="Dispatched"||o.status==="Confirmed"||o.status==="New")){ o.status="Delivered"; o.deliveredDate=String(dlv.d||"").slice(0,10)||today(); changed=true; notifyParcel(o,"delivered"); }
   else if(/return/i.test(String(last.status)) && o.status==="Dispatched"){ o.status="Returned"; changed=true; notifyParcel(o,"returned"); }
   return changed;
 }
